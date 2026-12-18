@@ -89,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -l "out/shard-$SHARD.mp4"
-          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames -of default=nw=1 "out/shard-$SHARD.mp4"
+          npx remotion ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames -of default=nw=1 "out/shard-$SHARD.mp4"
       - uses: actions/upload-artifact@v4
         with:
           name: shard-${{ matrix.shard }}
@@ -101,6 +101,15 @@ jobs:
     needs: [plan, render]
     runs-on: ubuntu-latest
     steps:
+      # ffmpeg and ffprobe come from Remotion's own bundled binaries, so the
+      # runner image does not need a system ffmpeg.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
       - uses: actions/download-artifact@v4
         with:
           pattern: shard-*
@@ -118,16 +127,16 @@ jobs:
             echo "file '$f'" >> list.txt
           done
           cat list.txt
-          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c copy final.mp4
-          got=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 final.mp4)
+          npx remotion ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c copy final.mp4
+          got=$(npx remotion ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 final.mp4)
           echo "stitched frames: $got (expected $TOTAL)"
           if [ "$got" != "$TOTAL" ]; then
             echo "stream copy lost frames, re-encoding"
-            ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c:v libx264 -pix_fmt yuv420p -crf 18 -preset veryfast -movflags +faststart final.mp4
-            got=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 final.mp4)
+            npx remotion ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c:v libx264 -pix_fmt yuv420p -crf 18 -preset veryfast -movflags +faststart final.mp4
+            got=$(npx remotion ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 final.mp4)
             echo "re-encoded frames: $got"
           fi
-          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames,duration -of default=nw=1 final.mp4
+          npx remotion ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames,duration -of default=nw=1 final.mp4
       - uses: actions/upload-artifact@v4
         with:
           name: final-video
