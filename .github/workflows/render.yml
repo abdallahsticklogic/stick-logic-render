@@ -1,0 +1,136 @@
+name: render
+
+# Renders one Remotion composition by splitting its frames across parallel
+# shards, then stitches the shard videos back together and uploads the result.
+on:
+  workflow_dispatch:
+    inputs:
+      composition:
+        description: Remotion composition ID
+        required: true
+        default: TestVideo
+      shard_count:
+        description: Number of parallel shards
+        required: true
+        default: "4"
+      total_frames:
+        description: Total frames to render
+        required: true
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      total_frames: ${{ steps.plan.outputs.total_frames }}
+      per_shard: ${{ steps.plan.outputs.per_shard }}
+    steps:
+      - name: Split the frame range into shards
+        id: plan
+        env:
+          SHARDS: ${{ inputs.shard_count }}
+          FRAMES: ${{ inputs.total_frames }}
+        run: |
+          set -euo pipefail
+          PER=$(( (FRAMES + SHARDS - 1) / SHARDS ))
+          LIST=$(seq 0 $((SHARDS - 1)) | jq -R -s -c 'split("\n") | map(select(length > 0) | tonumber)')
+          {
+            echo "shards=$LIST"
+            echo "total_frames=$FRAMES"
+            echo "per_shard=$PER"
+          } >> "$GITHUB_OUTPUT"
+          echo "$SHARDS shards x $PER frames, $FRAMES frames total"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Work out this shard's frames
+        id: range
+        env:
+          SHARD: ${{ matrix.shard }}
+          PER: ${{ needs.plan.outputs.per_shard }}
+          TOTAL: ${{ needs.plan.outputs.total_frames }}
+        run: |
+          set -euo pipefail
+          START=$(( SHARD * PER ))
+          END=$(( START + PER - 1 ))
+          if [ "$END" -ge "$TOTAL" ]; then END=$(( TOTAL - 1 )); fi
+          if [ "$START" -ge "$TOTAL" ]; then echo "no frames left for shard $SHARD"; exit 1; fi
+          echo "frames=$START-$END" >> "$GITHUB_OUTPUT"
+          echo "shard $SHARD renders frames $START-$END"
+      - name: Render shard
+        env:
+          COMPOSITION: ${{ inputs.composition }}
+          SHARD: ${{ matrix.shard }}
+          FRAMES: ${{ steps.range.outputs.frames }}
+        run: |
+          set -euo pipefail
+          npx remotion render src/index.tsx "$COMPOSITION" "out/shard-$SHARD.mp4" --frames="$FRAMES" --concurrency=2 --log=info
+      - name: Inspect the shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          ls -l "out/shard-$SHARD.mp4"
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames -of default=nw=1 "out/shard-$SHARD.mp4"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: out/shard-${{ matrix.shard }}.mp4
+          if-no-files-found: error
+          retention-days: 2
+
+  concat:
+    needs: [plan, render]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: parts
+      - name: Stitch the shards in order
+        env:
+          SHARDS: ${{ inputs.shard_count }}
+          TOTAL: ${{ needs.plan.outputs.total_frames }}
+        run: |
+          set -euo pipefail
+          : > list.txt
+          for i in $(seq 0 $((SHARDS - 1))); do
+            f="$PWD/parts/shard-$i/shard-$i.mp4"
+            test -f "$f" || { echo "missing $f"; exit 1; }
+            echo "file '$f'" >> list.txt
+          done
+          cat list.txt
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c copy final.mp4
+          got=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 final.mp4)
+          echo "stitched frames: $got (expected $TOTAL)"
+          if [ "$got" != "$TOTAL" ]; then
+            echo "stream copy lost frames, re-encoding"
+            ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c:v libx264 -pix_fmt yuv420p -crf 18 -preset veryfast -movflags +faststart final.mp4
+            got=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 final.mp4)
+            echo "re-encoded frames: $got"
+          fi
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames,duration -of default=nw=1 final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: final.mp4
+          if-no-files-found: error
+          retention-days: 5
