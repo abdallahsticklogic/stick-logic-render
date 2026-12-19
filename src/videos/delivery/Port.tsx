@@ -1,6 +1,6 @@
 // "The Package That Wouldn't Fit" — beat 1. Same post chain as the crane short: InkPass -> lens (DOF) ->
 // [bloom + NEUTRAL tone map + grade] merged EffectPass.
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { AbsoluteFill, continueRender, delayRender, getInputProps, useCurrentFrame } from "remotion";
 import { ThreeCanvas } from "@remotion/three";
@@ -31,6 +31,15 @@ const fwd = new THREE.Vector3(), fpt = new THREE.Vector3();
 const Inner: React.FC<{ world: World }> = ({ world }) => {
   const f = useCurrentFrame();
   const { camera, scene, gl } = useThree();
+  // one line per render so a CI calibration can prove which GL backend Chrome actually used
+  const loggedGl = useRef(false);
+  useEffect(() => {
+    if (loggedGl.current) return;
+    loggedGl.current = true;
+    const c = gl.getContext() as WebGL2RenderingContext;
+    const ext = c.getExtension("WEBGL_debug_renderer_info");
+    console.log("WEBGL_RENDERER=" + (ext ? c.getParameter(ext.UNMASKED_RENDERER_WEBGL) : c.getParameter(c.RENDERER)));
+  }, [gl]);
   const target = useMemo(() => new THREE.Vector3(), []);
   const on = useMemo(toggles, []);
   const rig = useMemo(() => {

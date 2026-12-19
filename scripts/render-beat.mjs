@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { bundle } from "@remotion/bundler";
-import { openBrowser, renderMedia, selectComposition } from "@remotion/renderer";
+import { renderMedia, selectComposition } from "@remotion/renderer";
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -44,22 +44,9 @@ try {
   process.exit(0);
 }
 
-// the WebGL renderer actually in use: llvmpipe means real GL through Xvfb, SwiftShader means software ANGLE
-const browser = await openBrowser("chrome", { browserExecutable: chromePath, chromiumOptions });
-try {
-  const renderer = await browser.page.evaluate(() => {
-    const c = document.createElement("canvas");
-    const glc = c.getContext("webgl2") || c.getContext("webgl");
-    if (!glc) return "NO WEBGL";
-    const ext = glc.getExtension("WEBGL_debug_renderer_info");
-    return ext ? String(glc.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : String(glc.getParameter(glc.RENDERER));
-  });
-  console.log(`[beat ${beat}] WebGL renderer: ${renderer}`);
-  console.log(`[beat ${beat}] chrome: ${chromePath}  gl option: ${gl}  node: ${process.version}`);
-} finally {
-  await browser.close({ silent: true });
-}
-
+// The WebGL renderer actually in use is logged by the composition itself (one line per render),
+// captured below through onBrowserLog: llvmpipe means real GL through Xvfb, SwiftShader means
+// Chrome fell back to software ANGLE.
 const frameRange = frames > 0 ? [0, Math.min(frames, composition.durationInFrames) - 1] : undefined;
 const total = frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames;
 console.log(`[beat ${beat}] composition ${id}: ${composition.durationInFrames} frames at ${composition.fps} fps, rendering ${total}`);
@@ -75,6 +62,10 @@ await renderMedia({
   frameRange,
   concurrency,
   crf: 18,
+  onBrowserLog: (log) => {
+    const text = String(log.text ?? "");
+    if (text.includes("WEBGL_RENDERER=")) console.log(`[beat ${beat}] ${text.trim()}`);
+  },
   onProgress: ({ renderedFrames }) => {
     if (renderedFrames - lastFrames >= 10) {
       const now = Date.now();
