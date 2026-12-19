@@ -1,145 +1,127 @@
 name: render
 
-# Renders one Remotion composition by splitting its frames across parallel
-# shards, then stitches the shard videos back together and uploads the result.
+# One job per beat of the comedy, then one job that stitches the beats in order.
+#   calibrate: beat 1 only, a short frame count, prints s/frame + the WebGL renderer
+#   full:      every beat that exists, whole composition
 on:
   workflow_dispatch:
     inputs:
-      composition:
-        description: Remotion composition ID
+      mode:
+        description: "calibrate (short run on beat 1) or full (every beat)"
+        type: choice
+        options: [calibrate, full]
+        default: calibrate
+      frames:
+        description: "frames per beat in calibrate mode"
         required: true
-        default: TestVideo
-      shard_count:
-        description: Number of parallel shards
+        default: "30"
+      concurrency:
+        description: "Remotion concurrency per job"
         required: true
-        default: "4"
-      total_frames:
-        description: Total frames to render
-        required: true
-        default: "300"
+        default: "1"
 
 permissions:
   contents: read
 
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      shards: ${{ steps.plan.outputs.shards }}
-      total_frames: ${{ steps.plan.outputs.total_frames }}
-      per_shard: ${{ steps.plan.outputs.per_shard }}
-    steps:
-      - name: Split the frame range into shards
-        id: plan
-        env:
-          SHARDS: ${{ inputs.shard_count }}
-          FRAMES: ${{ inputs.total_frames }}
-        run: |
-          set -euo pipefail
-          PER=$(( (FRAMES + SHARDS - 1) / SHARDS ))
-          LIST=$(seq 0 $((SHARDS - 1)) | jq -R -s -c 'split("\n") | map(select(length > 0) | tonumber)')
-          {
-            echo "shards=$LIST"
-            echo "total_frames=$FRAMES"
-            echo "per_shard=$PER"
-          } >> "$GITHUB_OUTPUT"
-          echo "$SHARDS shards x $PER frames, $FRAMES frames total"
-
   render:
-    needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+        beat: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
+
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
-      - name: Work out this shard's frames
-        id: range
-        env:
-          SHARD: ${{ matrix.shard }}
-          PER: ${{ needs.plan.outputs.per_shard }}
-          TOTAL: ${{ needs.plan.outputs.total_frames }}
+
+      - name: Chrome on the runner
         run: |
           set -euo pipefail
-          START=$(( SHARD * PER ))
-          END=$(( START + PER - 1 ))
-          if [ "$END" -ge "$TOTAL" ]; then END=$(( TOTAL - 1 )); fi
-          if [ "$START" -ge "$TOTAL" ]; then echo "no frames left for shard $SHARD"; exit 1; fi
-          echo "frames=$START-$END" >> "$GITHUB_OUTPUT"
-          echo "shard $SHARD renders frames $START-$END"
-      - name: Render shard
+          /usr/bin/google-chrome --version
+          ls -l /usr/bin/google-chrome
+
+      - name: Render beat
+        if: ${{ inputs.mode == 'full' || matrix.beat == 1 }}
         env:
-          COMPOSITION: ${{ inputs.composition }}
-          SHARD: ${{ matrix.shard }}
-          FRAMES: ${{ steps.range.outputs.frames }}
+          CHROME_PATH: /usr/bin/google-chrome
+          REMOTION_GL: angle
+          FRAMES: ${{ inputs.frames }}
+          CONC: ${{ inputs.concurrency }}
+          MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
-          npx remotion render src/index.tsx "$COMPOSITION" "out/shard-$SHARD.mp4" --frames="$FRAMES" --concurrency=2 --log=info
-      - name: Inspect the shard
-        env:
-          SHARD: ${{ matrix.shard }}
+          F=0
+          if [ "$MODE" = "calibrate" ]; then F="$FRAMES"; fi
+          # Xvfb gives Chrome a real X display, so ANGLE can use Mesa's llvmpipe
+          # instead of falling back to SwiftShader.
+          xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            node scripts/render-beat.mjs --beat ${{ matrix.beat }} --frames "$F" --concurrency "$CONC" --out-dir out
+
+      - name: Inspect the beat
+        if: ${{ hashFiles(format('out/beat-{0}.mp4', matrix.beat)) != '' }}
         run: |
           set -euo pipefail
-          ls -l "out/shard-$SHARD.mp4"
-          npx remotion ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames -of default=nw=1 "out/shard-$SHARD.mp4"
+          ls -l out/beat-${{ matrix.beat }}.mp4
+          npx remotion ffprobe -v error -select_streams v:0 \
+            -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames -of default=nw=1 \
+            out/beat-${{ matrix.beat }}.mp4
+
       - uses: actions/upload-artifact@v4
+        if: ${{ hashFiles(format('out/beat-{0}.mp4', matrix.beat)) != '' }}
         with:
-          name: shard-${{ matrix.shard }}
-          path: out/shard-${{ matrix.shard }}.mp4
-          if-no-files-found: error
-          retention-days: 2
+          name: beat-${{ matrix.beat }}
+          path: out/beat-${{ matrix.beat }}.mp4
+          if-no-files-found: warn
+          retention-days: 5
 
   concat:
-    needs: [plan, render]
+    needs: render
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      # ffmpeg and ffprobe come from Remotion's own bundled binaries, so the
-      # runner image does not need a system ffmpeg.
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
+
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
+
       - uses: actions/download-artifact@v4
         with:
-          pattern: shard-*
+          pattern: beat-*
           path: parts
-      - name: Stitch the shards in order
-        env:
-          SHARDS: ${{ inputs.shard_count }}
-          TOTAL: ${{ needs.plan.outputs.total_frames }}
+
+      - name: Stitch the beats in order
         run: |
           set -euo pipefail
           : > list.txt
-          for i in $(seq 0 $((SHARDS - 1))); do
-            f="$PWD/parts/shard-$i/shard-$i.mp4"
-            test -f "$f" || { echo "missing $f"; exit 1; }
-            echo "file '$f'" >> list.txt
+          n=0
+          for i in $(seq 1 12); do
+            f="$PWD/parts/beat-$i/beat-$i.mp4"
+            if [ -f "$f" ]; then echo "file '$f'" >> list.txt; n=$((n+1)); fi
           done
+          echo "beats found: $n"
           cat list.txt
-          npx remotion ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c copy final.mp4
-          got=$(npx remotion ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 final.mp4)
-          echo "stitched frames: $got (expected $TOTAL)"
-          if [ "$got" != "$TOTAL" ]; then
-            echo "stream copy lost frames, re-encoding"
-            npx remotion ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c:v libx264 -pix_fmt yuv420p -crf 18 -preset veryfast -movflags +faststart final.mp4
-            got=$(npx remotion ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 final.mp4)
-            echo "re-encoded frames: $got"
-          fi
-          npx remotion ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames,duration -of default=nw=1 final.mp4
+          if [ "$n" -eq 0 ]; then echo "no beat rendered, nothing to stitch"; exit 0; fi
+          npx remotion ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c copy film.mp4
+          npx remotion ffprobe -v error -select_streams v:0 \
+            -show_entries stream=codec_name,width,height,r_frame_rate,nb_frames,duration -of default=nw=1 film.mp4
+
       - uses: actions/upload-artifact@v4
+        if: ${{ hashFiles('film.mp4') != '' }}
         with:
           name: final-video
-          path: final.mp4
-          if-no-files-found: error
+          path: film.mp4
+          if-no-files-found: warn
           retention-days: 5

@@ -2,19 +2,28 @@
   "name": "stick-logic-render",
   "version": "1.0.0",
   "private": true,
-  "description": "Remotion render pipeline test: parallel shard rendering on GitHub Actions",
+  "description": "Render pipeline for the Stick Logic 3D comedy: one GitHub Actions job per beat, ffmpeg concat at the end",
   "scripts": {
-    "render": "remotion render src/index.ts TestVideo out/video.mp4",
-    "studio": "remotion studio src/index.ts"
+    "studio": "remotion studio src/index.tsx",
+    "render": "node scripts/render-beat.mjs",
+    "check-gl": "node scripts/check-gl.mjs"
   },
   "dependencies": {
-    "@remotion/cli": "4.0.550",
+    "@react-three/fiber": "9.1.2",
+    "@remotion/bundler": "4.0.372",
+    "@remotion/cli": "4.0.372",
+    "@remotion/renderer": "4.0.372",
+    "@remotion/three": "4.0.372",
+    "postprocessing": "6.36.4",
     "react": "19.1.0",
     "react-dom": "19.1.0",
-    "remotion": "4.0.550"
+    "remotion": "4.0.372",
+    "three": "0.171.0"
   },
   "devDependencies": {
     "@types/react": "19.1.0",
-    "@types/react-dom": "19.1.0"
+    "@types/react-dom": "19.1.0",
+    "@types/three": "0.171.0",
+    "typescript": "5.6.3"
   }
 }
